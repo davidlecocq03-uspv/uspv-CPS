@@ -20,6 +20,21 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 
+const BELT_OPTIONS = [
+  "Blanche",
+  "Blanche-Jaune",
+  "Jaune",
+  "Jaune-Orange",
+  "Orange",
+  "Orange-Verte",
+  "Verte",
+  "Vert-Bleue",
+  "Bleue",
+  "Bleu-Marron",
+  "Marron",
+  "Noire"
+];
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('events');
   const [events, setEvents] = useState([]);
@@ -36,13 +51,21 @@ export default function App() {
   const [customJudokaName, setCustomJudokaName] = useState('');
   const [regStatus, setRegStatus] = useState('present');
   const [regTransport, setRegTransport] = useState('autonomous');
+  const [regSeats, setRegSeats] = useState(3);
   const [regComment, setRegComment] = useState('');
   const [editingAttendeeId, setEditingAttendeeId] = useState(null);
 
   const [newEvent, setNewEvent] = useState({ title: '', date: '', time: '', location: '', description: '' });
+  const [editingEvent, setEditingEvent] = useState(null);
+
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberBelt, setNewMemberBelt] = useState('Blanche');
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
+
+  // États pour la modification d'un membre dans l'effectif
+  const [editingMemberId, setEditingMemberId] = useState(null);
+  const [editMemberName, setEditMemberName] = useState('');
+  const [editMemberBelt, setEditMemberBelt] = useState('Blanche');
 
   useEffect(() => {
     const unsubscribeRoster = onSnapshot(collection(db, "roster"), (snapshot) => {
@@ -117,6 +140,7 @@ export default function App() {
       setCustomJudokaName(attendeeToEdit.name);
       setRegStatus(attendeeToEdit.status);
       setRegTransport(attendeeToEdit.transport || 'autonomous');
+      setRegSeats(attendeeToEdit.seats || 3);
       setRegComment(attendeeToEdit.comment || '');
     } else {
       setEditingAttendeeId(null);
@@ -124,6 +148,7 @@ export default function App() {
       setCustomJudokaName('');
       setRegStatus('present');
       setRegTransport('autonomous');
+      setRegSeats(3);
       setRegComment('');
     }
   };
@@ -141,6 +166,7 @@ export default function App() {
       name: exactName,
       status: regStatus,
       transport: regStatus === 'present' ? regTransport : null,
+      seats: regStatus === 'present' && regTransport === 'driver' ? Number(regSeats) : 0,
       comment: regComment
     };
 
@@ -157,7 +183,7 @@ export default function App() {
     setSelectedEventForModal(null);
   };
 
-  const handleQuickStatusToggle = async (eventId, memberName, status, transport = 'autonomous') => {
+  const handleQuickStatusToggle = async (eventId, memberName, status, transport = 'autonomous', defaultSeats = 3) => {
     const targetEvent = events.find(ev => ev.id === eventId);
     if (!targetEvent) return;
 
@@ -165,12 +191,17 @@ export default function App() {
     let newAttendees = [...(targetEvent.attendees || [])];
     const idx = newAttendees.findIndex(a => a.name.toLowerCase() === memberName.toLowerCase());
 
+    const seatsToSave = status === 'present' && transport === 'driver' 
+      ? (idx >= 0 && newAttendees[idx].seats ? newAttendees[idx].seats : defaultSeats) 
+      : 0;
+
     if (idx >= 0) {
       newAttendees[idx] = { 
         ...newAttendees[idx], 
-        name: memberName, // Force l'identité exacte enregistrée dans l'effectif
+        name: memberName,
         status, 
-        transport: status === 'present' ? transport : null 
+        transport: status === 'present' ? transport : null,
+        seats: seatsToSave
       };
     } else {
       newAttendees.push({ 
@@ -178,6 +209,7 @@ export default function App() {
         name: memberName, 
         status, 
         transport: status === 'present' ? transport : null, 
+        seats: seatsToSave,
         comment: '' 
       });
     }
@@ -192,6 +224,34 @@ export default function App() {
     const eventData = { id: newId, ...newEvent, attendees: [] };
     await setDoc(doc(db, "events", newId), eventData);
     setNewEvent({ title: '', date: '', time: '', location: '', description: '' });
+    setActiveTab('events');
+  };
+
+  const handleOpenEditEvent = (event) => {
+    setEditingEvent({
+      id: event.id,
+      title: event.title || '',
+      date: event.date || '',
+      time: event.time || '',
+      location: event.location || '',
+      description: event.description || ''
+    });
+  };
+
+  const handleSaveEditEvent = async (e) => {
+    e.preventDefault();
+    if (!editingEvent || !editingEvent.title || !editingEvent.date) return;
+
+    const eventRef = doc(db, "events", editingEvent.id);
+    await updateDoc(eventRef, {
+      title: editingEvent.title,
+      date: editingEvent.date,
+      time: editingEvent.time,
+      location: editingEvent.location,
+      description: editingEvent.description || ''
+    });
+
+    setEditingEvent(null);
   };
 
   const handleDeleteEvent = async (eventId) => {
@@ -209,26 +269,70 @@ export default function App() {
     setNewMemberName('');
   };
 
+  const handleStartEditMember = (member) => {
+    setEditingMemberId(member.id);
+    setEditMemberName(member.name);
+    setEditMemberBelt(member.belt);
+  };
+
+  const handleCancelEditMember = () => {
+    setEditingMemberId(null);
+    setEditMemberName('');
+    setEditMemberBelt('Blanche');
+  };
+
+  const handleSaveEditMember = async (memberId, oldName) => {
+    const exactNewName = editMemberName.trim();
+    if (!exactNewName) return;
+
+    await updateDoc(doc(db, "roster", memberId), {
+      name: exactNewName,
+      belt: editMemberBelt
+    });
+
+    if (oldName && oldName !== exactNewName) {
+      for (const ev of events) {
+        const hasAttendee = (ev.attendees || []).some(a => a.name.toLowerCase() === oldName.toLowerCase());
+        if (hasAttendee) {
+          const updatedAttendees = ev.attendees.map(a =>
+            a.name.toLowerCase() === oldName.toLowerCase() ? { ...a, name: exactNewName } : a
+          );
+          await updateDoc(doc(db, "events", ev.id), { attendees: updatedAttendees });
+        }
+      }
+    }
+
+    setEditingMemberId(null);
+  };
+
   const handleDeleteMember = async (memberId) => {
-    await deleteDoc(doc(db, "roster", memberId));
+    if (confirm('Retirer ce judoka de l\'effectif ?')) {
+      await deleteDoc(doc(db, "roster", memberId));
+    }
   };
 
   const generateWhatsAppText = (event) => {
     const presents = (event.attendees || []).filter(a => a.status === 'present');
     const absents = (event.attendees || []).filter(a => a.status === 'absent');
     const needed = presents.filter(a => a.transport === 'needed');
+    const drivers = presents.filter(a => a.transport === 'driver');
+    const totalSeats = drivers.reduce((acc, d) => acc + (Number(d.seats) || 0), 0);
 
     let text = `🥋 *USPV JUDO - ${event.title}*\n`;
     text += `📅 Date : ${event.date} (${event.time})\n`;
     text += `📍 Lieu : ${event.location}\n\n`;
     text += `✅ *Présents (${presents.length}) :*\n`;
     presents.forEach(p => {
-      const trans = p.transport === 'needed' ? '🚗 (Demande de transport)' : '🟢 (Déplacement autonome)';
+      let trans = '🟢 (Autonome)';
+      if (p.transport === 'needed') trans = '🚗 (Demande transport)';
+      if (p.transport === 'driver') trans = `🚙 (Propose ${p.seats || 1} place${(p.seats || 1) > 1 ? 's' : ''})`;
       text += `- ${p.name} ${trans} ${p.comment ? '(' + p.comment + ')' : ''}\n`;
     });
     text += `\n❌ *Absents (${absents.length}) :*\n`;
     absents.forEach(a => { text += `- ${a.name}\n`; });
-    text += `\n⚠️ *Besoin de transport :* ${needed.length} judoka(s)\n`;
+    text += `\n📊 *Bilan Covoiturage :*\n`;
+    text += `- Demandes de transport : ${needed.length}\n`;
+    text += `- Places disponibles : ${totalSeats}\n`;
     return text;
   };
 
@@ -274,6 +378,8 @@ export default function App() {
               const presents = (event.attendees || []).filter(a => a.status === 'present');
               const absents = (event.attendees || []).filter(a => a.status === 'absent');
               const needed = presents.filter(a => a.transport === 'needed');
+              const drivers = presents.filter(a => a.transport === 'driver');
+              const totalOfferedSeats = drivers.reduce((sum, d) => sum + (Number(d.seats) || 0), 0);
 
               return (
                 <div key={event.id} className="bg-slate-800 border border-slate-700 rounded-2xl p-5 shadow-lg space-y-5">
@@ -289,24 +395,41 @@ export default function App() {
                     </div>
                     <div className="flex items-center gap-2">
                       {isAdminUnlocked && (
-                        <button onClick={() => copyToWhatsApp(event)} className="bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow">
-                          {copiedWhatsApp ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />} {copiedWhatsApp ? 'Copié !' : 'Récap WhatsApp'}
-                        </button>
-                      )}
-                      {isAdminUnlocked && (
-                        <button onClick={() => handleDeleteEvent(event.id)} className="bg-red-600/20 text-red-400 p-2 rounded-xl"><Trash2 className="w-4 h-4" /></button>
+                        <>
+                          <button onClick={() => copyToWhatsApp(event)} className="bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow">
+                            {copiedWhatsApp ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />} {copiedWhatsApp ? 'Copié !' : 'Récap WhatsApp'}
+                          </button>
+                          <button 
+                            onClick={() => handleOpenEditEvent(event)} 
+                            title="Modifier l'événement"
+                            className="bg-slate-700 hover:bg-slate-600 text-slate-200 p-2 rounded-xl border border-slate-600 transition"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                          <button 
+                            onClick={() => handleDeleteEvent(event.id)} 
+                            title="Supprimer l'événement"
+                            className="bg-red-600/20 hover:bg-red-600/30 text-red-400 p-2 rounded-xl transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
 
                   <button onClick={() => handleOpenRegisterModal(event)} className="w-full bg-red-600 hover:bg-red-500 text-white font-semibold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 shadow-md">
-                    <Plus className="w-4 h-4" /> Indiquer ma présence / transport
+                    <Plus className="w-4 h-4" /> Indiquer ma présence / covoiturage
                   </button>
 
-                  <div className="grid grid-cols-3 gap-3 text-center">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
                     <div className="bg-slate-700/50 p-2.5 rounded-xl border border-slate-600/50">
                       <div className="text-lg font-bold text-emerald-400">{presents.length}</div>
                       <div className="text-[11px] text-slate-300">Présents</div>
+                    </div>
+                    <div className="bg-slate-700/50 p-2.5 rounded-xl border border-slate-600/50">
+                      <div className="text-lg font-bold text-sky-400">{totalOfferedSeats}</div>
+                      <div className="text-[11px] text-slate-300">Places offertes</div>
                     </div>
                     <div className="bg-slate-700/50 p-2.5 rounded-xl border border-slate-600/50">
                       <div className="text-lg font-bold text-amber-400">{needed.length}</div>
@@ -332,8 +455,9 @@ export default function App() {
                               <span translate="no" className="notranslate font-medium text-sm text-white">{member.name}</span>
                               <span className="text-[10px] bg-slate-700 px-1.5 py-0.5 rounded text-slate-300">{member.belt}</span>
                             </div>
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'autonomous')} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'present' && currentTransport === 'autonomous' ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Autonome</button>
+                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'driver', 3)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'present' && currentTransport === 'driver' ? 'bg-sky-600 text-white' : 'bg-slate-700 text-slate-300'}`}>🚙 Propose places</button>
                               <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'needed')} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'present' && currentTransport === 'needed' ? 'bg-amber-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Demande transport</button>
                               <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'absent')} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'absent' ? 'bg-red-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Absent</button>
                             </div>
@@ -346,18 +470,36 @@ export default function App() {
                   <div className="space-y-2 pt-2">
                     <h4 className="text-xs font-bold uppercase text-slate-400">Réponses enregistrées ({(event.attendees || []).length})</h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {(event.attendees || []).map(attendee => (
-                        <div key={attendee.id} className="bg-slate-900/60 p-3 rounded-xl border border-slate-700/60 flex justify-between items-start">
-                          <div>
-                            <div translate="no" className="notranslate font-semibold text-sm text-slate-200">{attendee.name}</div>
-                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium mt-1 inline-block ${attendee.transport === 'needed' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'}`}>
-                              {attendee.transport === 'needed' ? '🚗 Demande transport' : '🟢 Déplacement autonome'}
-                            </span>
-                            {attendee.comment && <p className="text-xs text-slate-400 mt-1 italic">"{attendee.comment}"</p>}
+                      {(event.attendees || []).map(attendee => {
+                        let badgeStyle = 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+                        let badgeText = '🟢 Déplacement autonome';
+
+                        if (attendee.status === 'absent') {
+                          badgeStyle = 'bg-red-500/20 text-red-300 border border-red-500/30';
+                          badgeText = '❌ Absent(e)';
+                        } else if (attendee.transport === 'needed') {
+                          badgeStyle = 'bg-amber-500/20 text-amber-300 border border-amber-500/30';
+                          badgeText = '🚗 Demande transport';
+                        } else if (attendee.transport === 'driver') {
+                          badgeStyle = 'bg-sky-500/20 text-sky-300 border border-sky-500/30';
+                          badgeText = `🚙 Propose ${attendee.seats || 1} place${(attendee.seats || 1) > 1 ? 's' : ''}`;
+                        }
+
+                        return (
+                          <div key={attendee.id} className="bg-slate-900/60 p-3 rounded-xl border border-slate-700/60 flex justify-between items-start">
+                            <div>
+                              <div translate="no" className="notranslate font-semibold text-sm text-slate-200">{attendee.name}</div>
+                              <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium mt-1 inline-block ${badgeStyle}`}>
+                                {badgeText}
+                              </span>
+                              {attendee.comment && <p className="text-xs text-slate-400 mt-1 italic">"{attendee.comment}"</p>}
+                            </div>
+                            <button onClick={() => handleOpenRegisterModal(event, attendee)} title="Modifier (places, statut, commentaire)" className="text-slate-400 hover:text-white p-1">
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                          <button onClick={() => handleOpenRegisterModal(event, attendee)} className="text-slate-400 hover:text-white p-1"><Edit2 className="w-3.5 h-3.5" /></button>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -369,11 +511,11 @@ export default function App() {
         {activeTab === 'roster' && (
           <div className="space-y-6">
             <div className="bg-slate-800 p-5 rounded-2xl border border-slate-700 space-y-4">
-              <h2 className="text-lg font-bold text-white flex items-center gap-2"><Users className="w-5 h-5 text-red-500" /> Gestion de l'effectif</h2>
+              <h2 className="text-lg font-bold text-white flex items-center gap-2"><Users className="w-5 h-5 text-red-500" /> Ajouter un judoka à l'effectif</h2>
               <form onSubmit={handleAddMember} className="flex flex-col sm:flex-row gap-3">
                 <input 
                   type="text" 
-                  placeholder="Prénom et Nom (ex: Troux Thays)" 
+                  placeholder="Nom et Prénom (ex: Troux Thays)" 
                   value={newMemberName} 
                   onChange={(e) => setNewMemberName(e.target.value)} 
                   autoCorrect="off" 
@@ -383,31 +525,81 @@ export default function App() {
                   className="notranslate flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" 
                 />
                 <select value={newMemberBelt} onChange={(e) => setNewMemberBelt(e.target.value)} className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500">
-                  <option value="Blanche">Blanche</option>
-                  <option value="Blanche-Jaune">Blanche-Jaune</option>
-                  <option value="Jaune">Jaune</option>
-                  <option value="Jaune-Orange">Jaune-Orange</option>
-                  <option value="Orange">Orange</option>
-                  <option value="Orange-Verte">Orange-Verte</option>
-                  <option value="Verte">Verte</option>
-                  <option value="Vert-Bleue">Vert-Bleue</option>
-                  <option value="Bleue">Bleue</option>
-                  <option value="Bleu-Marron">Bleu-Marron</option>
-                  <option value="Marron">Marron</option>
-                  <option value="Noire">Noire</option>
+                  {BELT_OPTIONS.map(belt => (
+                    <option key={belt} value={belt}>{belt}</option>
+                  ))}
                 </select>
                 <button type="submit" className="bg-red-600 hover:bg-red-500 text-white font-semibold px-4 py-2 rounded-xl text-sm">Ajouter</button>
               </form>
             </div>
+
             <div className="bg-slate-800 p-5 rounded-2xl border border-slate-700 space-y-3">
               <h3 className="font-bold text-sm text-slate-300">Liste actuelle ({roster.length})</h3>
               {roster.map(m => (
-                <div key={m.id} className="flex justify-between items-center bg-slate-900/60 px-4 py-3 rounded-xl border border-slate-700/60">
-                  <div>
-                    <span translate="no" className="notranslate font-semibold text-sm text-white">{m.name}</span>
-                    <span className="ml-3 text-xs bg-slate-800 px-2 py-0.5 rounded text-slate-300">Ceinture {m.belt}</span>
-                  </div>
-                  <button onClick={() => handleDeleteMember(m.id)} className="text-red-400 hover:text-red-300"><Trash2 className="w-4 h-4" /></button>
+                <div key={m.id} className="flex flex-col sm:flex-row sm:justify-between sm:items-center bg-slate-900/60 px-4 py-3 rounded-xl border border-slate-700/60 gap-3">
+                  {editingMemberId === m.id ? (
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
+                      <input
+                        type="text"
+                        value={editMemberName}
+                        onChange={(e) => setEditMemberName(e.target.value)}
+                        autoCorrect="off"
+                        autoCapitalize="words"
+                        spellCheck="false"
+                        autoComplete="off"
+                        autoFocus
+                        className="notranslate flex-1 bg-slate-800 border border-red-500 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none"
+                      />
+                      <select
+                        value={editMemberBelt}
+                        onChange={(e) => setEditMemberBelt(e.target.value)}
+                        className="bg-slate-800 border border-slate-600 rounded-lg px-2.5 py-1.5 text-sm text-white focus:outline-none focus:border-red-500"
+                      >
+                        {BELT_OPTIONS.map(belt => (
+                          <option key={belt} value={belt}>Ceinture {belt}</option>
+                        ))}
+                      </select>
+                      <div className="flex items-center gap-1.5 justify-end">
+                        <button
+                          onClick={() => handleSaveEditMember(m.id, m.name)}
+                          title="Enregistrer"
+                          className="bg-emerald-600 hover:bg-emerald-500 text-white p-2 rounded-lg transition"
+                        >
+                          <Check className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={handleCancelEditMember}
+                          title="Annuler"
+                          className="bg-slate-700 hover:bg-slate-600 text-slate-300 p-2 rounded-lg transition"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center flex-wrap gap-2">
+                        <span translate="no" className="notranslate font-semibold text-sm text-white">{m.name}</span>
+                        <span className="text-xs bg-slate-800 px-2.5 py-0.5 rounded-md text-slate-300 border border-slate-700">Ceinture {m.belt}</span>
+                      </div>
+                      <div className="flex items-center gap-2 self-end sm:self-auto">
+                        <button
+                          onClick={() => handleStartEditMember(m)}
+                          title="Modifier le nom ou la ceinture"
+                          className="text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 p-2 rounded-lg border border-slate-700 transition"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteMember(m.id)}
+                          title="Supprimer ce judoka"
+                          className="text-red-400 hover:text-red-300 bg-red-600/10 hover:bg-red-600/20 p-2 rounded-lg border border-red-500/20 transition"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               ))}
             </div>
@@ -432,6 +624,69 @@ export default function App() {
         )}
       </main>
 
+      {/* Modale de modification d'un événement (Admin) */}
+      {editingEvent && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-800 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex justify-between items-center">
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                <Edit2 className="w-4 h-4 text-red-500" /> Modifier l'événement
+              </h3>
+              <button onClick={() => setEditingEvent(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditEvent} className="space-y-3">
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Titre de l'événement</label>
+                <input 
+                  type="text" 
+                  value={editingEvent.title} 
+                  onChange={(e) => setEditingEvent({ ...editingEvent, title: e.target.value })} 
+                  required 
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" 
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Date</label>
+                  <input 
+                    type="date" 
+                    value={editingEvent.date} 
+                    onChange={(e) => setEditingEvent({ ...editingEvent, date: e.target.value })} 
+                    required 
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" 
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Horaires</label>
+                  <input 
+                    type="text" 
+                    placeholder="ex: 18:30 - 20:30"
+                    value={editingEvent.time} 
+                    onChange={(e) => setEditingEvent({ ...editingEvent, time: e.target.value })} 
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" 
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Lieu</label>
+                <input 
+                  type="text" 
+                  value={editingEvent.location} 
+                  onChange={(e) => setEditingEvent({ ...editingEvent, location: e.target.value })} 
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" 
+                />
+              </div>
+              <div className="flex gap-3 pt-2">
+                <button type="button" onClick={() => setEditingEvent(null)} className="flex-1 bg-slate-700 text-slate-200 py-2.5 rounded-xl text-sm font-semibold">Annuler</button>
+                <button type="submit" className="flex-1 bg-red-600 hover:bg-red-500 text-white py-2.5 rounded-xl text-sm font-semibold">Enregistrer</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {selectedEventForModal && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-slate-800 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
@@ -445,7 +700,7 @@ export default function App() {
               {(selectedJudokaForReg === 'AUTRE' || !selectedJudokaForReg) && (
                 <input 
                   type="text" 
-                  placeholder="Prénom et Nom" 
+                  placeholder="Nom et Prénom" 
                   value={customJudokaName} 
                   onChange={(e) => { setCustomJudokaName(e.target.value); setSelectedJudokaForReg('AUTRE'); }} 
                   autoCorrect="off" 
@@ -462,11 +717,26 @@ export default function App() {
               </div>
               {regStatus === 'present' && (
                 <div className="grid grid-cols-1 gap-2">
-                  <button type="button" onClick={() => setRegTransport('autonomous')} className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'autonomous' ? 'bg-emerald-600/20 border-emerald-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>🟢 Déplacement autonome</button>
-                  <button type="button" onClick={() => setRegTransport('needed')} className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'needed' ? 'bg-amber-600/20 border-amber-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>🚗 Demande de transport</button>
+                  <button type="button" onClick={() => setRegTransport('autonomous')} className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'autonomous' ? 'bg-emerald-600/20 border-emerald-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>🟢 Déplacement autonome (va directement sur place)</button>
+                  <button type="button" onClick={() => setRegTransport('driver')} className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'driver' ? 'bg-sky-600/20 border-sky-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>🚙 Propose du covoiturage (a des places libres)</button>
+                  {regTransport === 'driver' && (
+                    <div className="flex items-center justify-between bg-slate-900 border border-sky-500/40 rounded-xl px-3 py-2">
+                      <span className="text-xs text-sky-300 font-medium flex items-center gap-1.5"><Car className="w-4 h-4" /> Nombre de places passagers disponibles :</span>
+                      <select
+                        value={regSeats}
+                        onChange={(e) => setRegSeats(Number(e.target.value))}
+                        className="bg-slate-800 border border-slate-600 rounded-lg px-2.5 py-1 text-xs font-bold text-white focus:outline-none focus:border-sky-400"
+                      >
+                        {[1, 2, 3, 4, 5, 6, 7, 8].map(n => (
+                          <option key={n} value={n}>{n} place{n > 1 ? 's' : ''}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <button type="button" onClick={() => setRegTransport('needed')} className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'needed' ? 'bg-amber-600/20 border-amber-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>🚗 Demande de transport (cherche une place)</button>
                 </div>
               )}
-              <input type="text" placeholder="Commentaire (facultatif)" value={regComment} onChange={(e) => setRegComment(e.target.value)} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" />
+              <input type="text" placeholder="Commentaire (ex: Départ parking dojo à 17h45)" value={regComment} onChange={(e) => setRegComment(e.target.value)} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" />
               <div className="flex gap-3 pt-2">
                 <button type="button" onClick={() => setSelectedEventForModal(null)} className="flex-1 bg-slate-700 text-slate-200 py-2.5 rounded-xl text-sm font-semibold">Annuler</button>
                 <button type="submit" className="flex-1 bg-red-600 text-white py-2.5 rounded-xl text-sm font-semibold">Enregistrer</button>
