@@ -130,21 +130,21 @@ export default function App() {
 
   const handleSaveRegistration = async (e) => {
     e.preventDefault();
-    const finalName = selectedJudokaForReg === 'AUTRE' ? customJudokaName : selectedJudokaForReg;
-    if (!finalName.trim()) return;
+    const exactName = (selectedJudokaForReg === 'AUTRE' ? customJudokaName : selectedJudokaForReg).trim();
+    if (!exactName) return;
 
     const eventRef = doc(db, "events", selectedEventForModal.id);
-    let newAttendees = [...selectedEventForModal.attendees];
+    let newAttendees = [...(selectedEventForModal.attendees || [])];
     
     const attendeeData = {
       id: editingAttendeeId || Date.now().toString(),
-      name: finalName,
+      name: exactName,
       status: regStatus,
       transport: regStatus === 'present' ? regTransport : null,
       comment: regComment
     };
 
-    const existingIndex = newAttendees.findIndex(a => a.name.toLowerCase() === finalName.toLowerCase() && a.id !== editingAttendeeId);
+    const existingIndex = newAttendees.findIndex(a => a.name.toLowerCase() === exactName.toLowerCase() && a.id !== editingAttendeeId);
     if (existingIndex >= 0) {
       newAttendees[existingIndex] = attendeeData;
     } else if (editingAttendeeId) {
@@ -162,13 +162,24 @@ export default function App() {
     if (!targetEvent) return;
 
     const eventRef = doc(db, "events", eventId);
-    let newAttendees = [...targetEvent.attendees];
+    let newAttendees = [...(targetEvent.attendees || [])];
     const idx = newAttendees.findIndex(a => a.name.toLowerCase() === memberName.toLowerCase());
 
     if (idx >= 0) {
-      newAttendees[idx] = { ...newAttendees[idx], status, transport: status === 'present' ? transport : null };
+      newAttendees[idx] = { 
+        ...newAttendees[idx], 
+        name: memberName, // Force l'identité exacte enregistrée dans l'effectif
+        status, 
+        transport: status === 'present' ? transport : null 
+      };
     } else {
-      newAttendees.push({ id: Date.now().toString(), name: memberName, status, transport: status === 'present' ? transport : null, comment: '' });
+      newAttendees.push({ 
+        id: Date.now().toString(), 
+        name: memberName, 
+        status, 
+        transport: status === 'present' ? transport : null, 
+        comment: '' 
+      });
     }
 
     await updateDoc(eventRef, { attendees: newAttendees });
@@ -191,9 +202,10 @@ export default function App() {
 
   const handleAddMember = async (e) => {
     e.preventDefault();
-    if (!newMemberName.trim()) return;
+    const exactMemberName = newMemberName.trim();
+    if (!exactMemberName) return;
     const newId = Date.now().toString();
-    await setDoc(doc(db, "roster", newId), { name: newMemberName, belt: newMemberBelt });
+    await setDoc(doc(db, "roster", newId), { name: exactMemberName, belt: newMemberBelt });
     setNewMemberName('');
   };
 
@@ -227,7 +239,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans">
+    <div translate="no" className="notranslate min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans">
       <header className="bg-slate-800 border-b border-slate-700 sticky top-0 z-30 shadow-md">
         <div className="max-w-4xl mx-auto px-4 py-3 flex flex-wrap justify-between items-center gap-3">
           <div className="flex items-center space-x-3">
@@ -317,7 +329,7 @@ export default function App() {
                         return (
                           <div key={member.id} className="flex flex-col sm:flex-row sm:items-center justify-between bg-slate-800/80 px-3 py-2 rounded-lg border border-slate-700 gap-2">
                             <div className="flex items-center gap-2">
-                              <span className="font-medium text-sm text-white">{member.name}</span>
+                              <span translate="no" className="notranslate font-medium text-sm text-white">{member.name}</span>
                               <span className="text-[10px] bg-slate-700 px-1.5 py-0.5 rounded text-slate-300">{member.belt}</span>
                             </div>
                             <div className="flex items-center gap-1.5">
@@ -337,7 +349,7 @@ export default function App() {
                       {(event.attendees || []).map(attendee => (
                         <div key={attendee.id} className="bg-slate-900/60 p-3 rounded-xl border border-slate-700/60 flex justify-between items-start">
                           <div>
-                            <div className="font-semibold text-sm text-slate-200">{attendee.name}</div>
+                            <div translate="no" className="notranslate font-semibold text-sm text-slate-200">{attendee.name}</div>
                             <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium mt-1 inline-block ${attendee.transport === 'needed' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'}`}>
                               {attendee.transport === 'needed' ? '🚗 Demande transport' : '🟢 Déplacement autonome'}
                             </span>
@@ -359,7 +371,17 @@ export default function App() {
             <div className="bg-slate-800 p-5 rounded-2xl border border-slate-700 space-y-4">
               <h2 className="text-lg font-bold text-white flex items-center gap-2"><Users className="w-5 h-5 text-red-500" /> Gestion de l'effectif</h2>
               <form onSubmit={handleAddMember} className="flex flex-col sm:flex-row gap-3">
-                <input type="text" placeholder="Prénom et Nom" value={newMemberName} onChange={(e) => setNewMemberName(e.target.value)} className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" />
+                <input 
+                  type="text" 
+                  placeholder="Prénom et Nom (ex: Troux Thays)" 
+                  value={newMemberName} 
+                  onChange={(e) => setNewMemberName(e.target.value)} 
+                  autoCorrect="off" 
+                  autoCapitalize="words" 
+                  spellCheck="false" 
+                  autoComplete="off"
+                  className="notranslate flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" 
+                />
                 <select value={newMemberBelt} onChange={(e) => setNewMemberBelt(e.target.value)} className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500">
                   <option value="Blanche">Blanche</option>
                   <option value="Blanche-Jaune">Blanche-Jaune</option>
@@ -381,7 +403,10 @@ export default function App() {
               <h3 className="font-bold text-sm text-slate-300">Liste actuelle ({roster.length})</h3>
               {roster.map(m => (
                 <div key={m.id} className="flex justify-between items-center bg-slate-900/60 px-4 py-3 rounded-xl border border-slate-700/60">
-                  <div><span className="font-semibold text-sm text-white">{m.name}</span><span className="ml-3 text-xs bg-slate-800 px-2 py-0.5 rounded text-slate-300">Ceinture {m.belt}</span></div>
+                  <div>
+                    <span translate="no" className="notranslate font-semibold text-sm text-white">{m.name}</span>
+                    <span className="ml-3 text-xs bg-slate-800 px-2 py-0.5 rounded text-slate-300">Ceinture {m.belt}</span>
+                  </div>
                   <button onClick={() => handleDeleteMember(m.id)} className="text-red-400 hover:text-red-300"><Trash2 className="w-4 h-4" /></button>
                 </div>
               ))}
@@ -412,13 +437,24 @@ export default function App() {
           <div className="bg-slate-800 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex justify-between items-center"><h3 className="text-lg font-bold text-white">Indiquer ma participation</h3><button onClick={() => setSelectedEventForModal(null)} className="text-slate-400 hover:text-white"><X className="w-5 h-5" /></button></div>
             <form onSubmit={handleSaveRegistration} className="space-y-4">
-              <select value={selectedJudokaForReg} onChange={(e) => { setSelectedJudokaForReg(e.target.value); if (e.target.value !== 'AUTRE') setCustomJudokaName(e.target.value); }} required className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-red-500">
+              <select value={selectedJudokaForReg} onChange={(e) => { setSelectedJudokaForReg(e.target.value); if (e.target.value !== 'AUTRE') setCustomJudokaName(e.target.value); }} required className="notranslate w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-red-500">
                 <option value="">-- Choisir dans l'effectif --</option>
                 {roster.map(m => <option key={m.id} value={m.name}>{m.name} (Ceinture {m.belt})</option>)}
                 <option value="AUTRE">+ Saisir un autre nom</option>
               </select>
               {(selectedJudokaForReg === 'AUTRE' || !selectedJudokaForReg) && (
-                <input type="text" placeholder="Prénom et Nom" value={customJudokaName} onChange={(e) => { setCustomJudokaName(e.target.value); setSelectedJudokaForReg('AUTRE'); }} required className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-red-500" />
+                <input 
+                  type="text" 
+                  placeholder="Prénom et Nom" 
+                  value={customJudokaName} 
+                  onChange={(e) => { setCustomJudokaName(e.target.value); setSelectedJudokaForReg('AUTRE'); }} 
+                  autoCorrect="off" 
+                  autoCapitalize="words" 
+                  spellCheck="false" 
+                  autoComplete="off"
+                  required 
+                  className="notranslate w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-red-500" 
+                />
               )}
               <div className="grid grid-cols-2 gap-3">
                 <button type="button" onClick={() => setRegStatus('present')} className={`py-2.5 rounded-xl text-sm font-semibold transition border ${regStatus === 'present' ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>Présent(e)</button>
