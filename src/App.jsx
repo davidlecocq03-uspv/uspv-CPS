@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { initializeApp } from "firebase/app";
 import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, updateDoc } from "firebase/firestore";
 import { 
@@ -42,9 +42,11 @@ export default function App() {
 
   const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
   const [adminPin] = useState('2026');
-  const [tempPinInput, setTempPinInput] = useState('');
+  const [pinDigits, setPinDigits] = useState(['', '', '', '']);
+  const [pinError, setPinError] = useState(false);
   const [showPinModal, setShowPinModal] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
+  const pinInputsRef = useRef([]);
 
   const [selectedEventForModal, setSelectedEventForModal] = useState(null);
   const [selectedJudokaForReg, setSelectedJudokaForReg] = useState('');
@@ -108,18 +110,75 @@ export default function App() {
     };
   }, []);
 
-  const handlePinSubmit = (e) => {
-    e.preventDefault();
-    if (tempPinInput === adminPin) {
-      setIsAdminUnlocked(true);
-      setShowPinModal(false);
-      setTempPinInput('');
-      if (pendingAction) {
-        pendingAction();
-        setPendingAction(null);
-      }
+  // Focus automatique sur la première case du PIN à l'ouverture de la modale
+  useEffect(() => {
+    if (showPinModal) {
+      setPinDigits(['', '', '', '']);
+      setPinError(false);
+      setTimeout(() => {
+        pinInputsRef.current[0]?.focus();
+      }, 60);
+    }
+  }, [showPinModal]);
+
+  const verifyFullPin = (digitsArray) => {
+    const enteredPin = digitsArray.join('');
+    if (enteredPin === adminPin) {
+      setTimeout(() => {
+        setIsAdminUnlocked(true);
+        setShowPinModal(false);
+        setPinDigits(['', '', '', '']);
+        setPinError(false);
+        if (pendingAction) {
+          pendingAction();
+          setPendingAction(null);
+        }
+      }, 180);
     } else {
-      alert('Code PIN incorrect (par défaut : 2026)');
+      setPinError(true);
+      setTimeout(() => {
+        setPinError(false);
+        setPinDigits(['', '', '', '']);
+        pinInputsRef.current[0]?.focus();
+      }, 550);
+    }
+  };
+
+  const handlePinDigitChange = (index, rawValue) => {
+    const cleanDigit = rawValue.replace(/\D/g, '').slice(-1);
+    const updatedDigits = [...pinDigits];
+    updatedDigits[index] = cleanDigit;
+    setPinDigits(updatedDigits);
+    setPinError(false);
+
+    if (cleanDigit && index < 3) {
+      pinInputsRef.current[index + 1]?.focus();
+    }
+
+    if (updatedDigits.every(d => d !== '')) {
+      verifyFullPin(updatedDigits);
+    }
+  };
+
+  const handlePinKeyDown = (index, e) => {
+    if (e.key === 'Backspace' && !pinDigits[index] && index > 0) {
+      pinInputsRef.current[index - 1]?.focus();
+    }
+  };
+
+  const handlePinPaste = (e) => {
+    e.preventDefault();
+    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 4);
+    if (!pasted) return;
+    const updatedDigits = ['', '', '', ''];
+    pasted.split('').forEach((char, i) => {
+      updatedDigits[i] = char;
+    });
+    setPinDigits(updatedDigits);
+    if (pasted.length === 4) {
+      verifyFullPin(updatedDigits);
+    } else {
+      pinInputsRef.current[pasted.length]?.focus();
     }
   };
 
@@ -342,8 +401,22 @@ export default function App() {
     setTimeout(() => setCopiedWhatsApp(false), 2500);
   };
 
+  // Angles d'inclinaison initiaux des 4 cases OTP (comme sur votre maquette)
+  const idleRotations = ['-rotate-12 -translate-y-1', 'rotate-12 translate-y-1', '-rotate-6 translate-y-1', 'rotate-12 -translate-y-1'];
+
   return (
     <div translate="no" className="notranslate min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans">
+      <style>{`
+        @keyframes pinShake {
+          0%, 100% { transform: translateX(0); }
+          20%, 60% { transform: translateX(-8px); }
+          40%, 80% { transform: translateX(8px); }
+        }
+        .animate-pin-shake {
+          animation: pinShake 0.4s ease-in-out;
+        }
+      `}</style>
+
       <header className="bg-slate-800 border-b border-slate-700 sticky top-0 z-30 shadow-md">
         <div className="max-w-4xl mx-auto px-4 py-3 flex flex-wrap justify-between items-center gap-3">
           <div className="flex items-center space-x-3">
@@ -746,18 +819,65 @@ export default function App() {
         </div>
       )}
 
+      {/* Modale Code PIN animée (style OTP 4 cases) */}
       {showPinModal && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-800 border border-slate-700 rounded-2xl max-w-xs w-full p-6 shadow-2xl space-y-4 text-center">
-            <Lock className="w-6 h-6 mx-auto text-red-400" />
-            <h3 className="font-bold text-white">Accès restreint</h3>
-            <form onSubmit={handlePinSubmit} className="space-y-3">
-              <input type="password" maxLength="4" value={tempPinInput} onChange={(e) => setTempPinInput(e.target.value)} placeholder="••••" autoFocus className="w-full text-center tracking-widest text-lg bg-slate-900 border border-slate-700 rounded-xl py-2.5 text-white" />
-              <div className="flex gap-2">
-                <button type="button" onClick={() => setShowPinModal(false)} className="flex-1 bg-slate-700 text-slate-200 py-2 rounded-xl text-xs font-semibold">Annuler</button>
-                <button type="submit" className="flex-1 bg-red-600 text-white py-2 rounded-xl text-xs font-semibold">Valider</button>
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700/80 rounded-3xl max-w-sm w-full p-7 shadow-2xl space-y-6 text-center relative overflow-hidden">
+            <button 
+              type="button" 
+              onClick={() => setShowPinModal(false)} 
+              className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="space-y-2 pt-1">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center shadow-inner">
+                <Lock className="w-6 h-6 text-indigo-400" />
               </div>
-            </form>
+              <h3 className="text-lg font-bold text-white tracking-wide">Accès Responsable</h3>
+              <p className="text-xs text-slate-400">Saisissez le code PIN à 4 chiffres du club</p>
+            </div>
+
+            <div className={`flex justify-center gap-3 py-3 ${pinError ? 'animate-pin-shake' : ''}`}>
+              {pinDigits.map((digit, index) => {
+                const isFilled = digit !== '';
+                return (
+                  <input
+                    key={index}
+                    ref={(el) => (pinInputsRef.current[index] = el)}
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={1}
+                    value={digit}
+                    onChange={(e) => handlePinDigitChange(index, e.target.value)}
+                    onKeyDown={(e) => handlePinKeyDown(index, e)}
+                    onPaste={handlePinPaste}
+                    className={`w-13 h-14 sm:w-14 sm:h-15 text-center text-xl font-bold rounded-2xl bg-slate-800/90 text-white border-2 outline-none transition-all duration-300 ease-out cursor-pointer
+                      ${pinError 
+                        ? 'border-red-500 bg-red-500/10 shadow-[0_0_15px_rgba(239,68,68,0.4)] rotate-0 scale-100' 
+                        : isFilled 
+                          ? 'border-indigo-400 bg-indigo-500/15 shadow-[0_0_18px_rgba(129,140,248,0.45)] rotate-0 scale-105' 
+                          : `border-indigo-500/40 hover:border-indigo-400 focus:border-indigo-400 focus:rotate-0 focus:scale-105 focus:shadow-[0_0_18px_rgba(129,140,248,0.45)] ${idleRotations[index]}`
+                      }`}
+                  />
+                );
+              })}
+            </div>
+
+            {pinError ? (
+              <p className="text-xs font-medium text-red-400">Code incorrect, réessayez</p>
+            ) : (
+              <p className="text-[11px] text-slate-500">Déverrouillage automatique au 4ᵉ chiffre</p>
+            )}
+
+            <button 
+              type="button" 
+              onClick={() => setShowPinModal(false)} 
+              className="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 py-2.5 rounded-xl text-xs font-semibold border border-slate-700 transition"
+            >
+              Annuler
+            </button>
           </div>
         </div>
       )}
