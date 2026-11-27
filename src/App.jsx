@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { initializeApp } from "firebase/app";
 import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, updateDoc } from "firebase/firestore";
 import { 
   Calendar, MapPin, Clock, Users, Car, Plus, Trash2, Edit2, 
-  Check, Lock, Unlock, Copy, X, ShieldCheck 
+  Check, Lock, Unlock, Copy, X, ShieldCheck, RotateCcw 
 } from 'lucide-react';
 
 // --- CONFIGURATION FIREBASE ---
@@ -35,6 +35,8 @@ const BELT_OPTIONS = [
   "Noire"
 ];
 
+const DIAL_NUMBERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('events');
   const [events, setEvents] = useState([]);
@@ -42,11 +44,13 @@ export default function App() {
 
   const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
   const [adminPin] = useState('2026');
-  const [pinDigits, setPinDigits] = useState(['', '', '', '']);
-  const [pinError, setPinError] = useState(false);
   const [showPinModal, setShowPinModal] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
-  const pinInputsRef = useRef([]);
+
+  // États du cadran rotatif OTP
+  const [dialValue, setDialValue] = useState(0);
+  const [enteredCode, setEnteredCode] = useState('');
+  const [dialStatus, setDialStatus] = useState('idle'); // 'idle' | 'error' | 'success'
 
   const [selectedEventForModal, setSelectedEventForModal] = useState(null);
   const [selectedJudokaForReg, setSelectedJudokaForReg] = useState('');
@@ -110,77 +114,72 @@ export default function App() {
     };
   }, []);
 
-  // Focus automatique sur la première case du PIN à l'ouverture de la modale
+  const resetDial = useCallback(() => {
+    setEnteredCode('');
+    setDialValue(0);
+    setDialStatus('idle');
+  }, []);
+
   useEffect(() => {
     if (showPinModal) {
-      setPinDigits(['', '', '', '']);
-      setPinError(false);
-      setTimeout(() => {
-        pinInputsRef.current[0]?.focus();
-      }, 60);
+      resetDial();
     }
-  }, [showPinModal]);
+  }, [showPinModal, resetDial]);
 
-  const verifyFullPin = (digitsArray) => {
-    const enteredPin = digitsArray.join('');
-    if (enteredPin === adminPin) {
-      setTimeout(() => {
-        setIsAdminUnlocked(true);
-        setShowPinModal(false);
-        setPinDigits(['', '', '', '']);
-        setPinError(false);
-        if (pendingAction) {
-          pendingAction();
-          setPendingAction(null);
+  const submitDigitToDial = useCallback((digitNum) => {
+    if (dialStatus === 'error' || dialStatus === 'success') return;
+
+    const cleanDigit = ((Number(digitNum) % 10) + 10) % 10;
+    setDialValue(cleanDigit);
+
+    setEnteredCode((prev) => {
+      if (prev.length >= 4) return prev;
+      const nextCode = prev + String(cleanDigit);
+
+      if (nextCode.length === 4) {
+        if (nextCode === adminPin) {
+          setDialStatus('success');
+          setTimeout(() => {
+            setIsAdminUnlocked(true);
+            setShowPinModal(false);
+            resetDial();
+            if (pendingAction) {
+              pendingAction();
+              setPendingAction(null);
+            }
+          }, 350);
+        } else {
+          setDialStatus('error');
+          setTimeout(() => {
+            resetDial();
+          }, 650);
         }
-      }, 180);
-    } else {
-      setPinError(true);
-      setTimeout(() => {
-        setPinError(false);
-        setPinDigits(['', '', '', '']);
-        pinInputsRef.current[0]?.focus();
-      }, 550);
-    }
-  };
-
-  const handlePinDigitChange = (index, rawValue) => {
-    const cleanDigit = rawValue.replace(/\D/g, '').slice(-1);
-    const updatedDigits = [...pinDigits];
-    updatedDigits[index] = cleanDigit;
-    setPinDigits(updatedDigits);
-    setPinError(false);
-
-    if (cleanDigit && index < 3) {
-      pinInputsRef.current[index + 1]?.focus();
-    }
-
-    if (updatedDigits.every(d => d !== '')) {
-      verifyFullPin(updatedDigits);
-    }
-  };
-
-  const handlePinKeyDown = (index, e) => {
-    if (e.key === 'Backspace' && !pinDigits[index] && index > 0) {
-      pinInputsRef.current[index - 1]?.focus();
-    }
-  };
-
-  const handlePinPaste = (e) => {
-    e.preventDefault();
-    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 4);
-    if (!pasted) return;
-    const updatedDigits = ['', '', '', ''];
-    pasted.split('').forEach((char, i) => {
-      updatedDigits[i] = char;
+      }
+      return nextCode;
     });
-    setPinDigits(updatedDigits);
-    if (pasted.length === 4) {
-      verifyFullPin(updatedDigits);
-    } else {
-      pinInputsRef.current[pasted.length]?.focus();
-    }
-  };
+  }, [adminPin, dialStatus, pendingAction, resetDial]);
+
+  // Écoute clavier inspirée du script otp.js quand la modale est ouverte
+  useEffect(() => {
+    if (!showPinModal) return;
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setShowPinModal(false);
+        return;
+      }
+      if (e.key === 'Backspace') {
+        setDialStatus('idle');
+        setEnteredCode((prev) => prev.slice(0, -1));
+        return;
+      }
+      if (!/^\d$/.test(e.key)) return;
+      submitDigitToDial(+e.key);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showPinModal, submitDigitToDial]);
 
   const requestAdminAccess = (action) => {
     if (isAdminUnlocked) {
@@ -401,22 +400,11 @@ export default function App() {
     setTimeout(() => setCopiedWhatsApp(false), 2500);
   };
 
-  // Angles d'inclinaison initiaux des 4 cases OTP (comme sur votre maquette)
-  const idleRotations = ['-rotate-12 -translate-y-1', 'rotate-12 translate-y-1', '-rotate-6 translate-y-1', 'rotate-12 -translate-y-1'];
+  // Rotation du cadran de sorte que le chiffre sélectionné soit en haut (12h)
+  const dialRotationDeg = -dialValue * 36;
 
   return (
     <div translate="no" className="notranslate min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans">
-      <style>{`
-        @keyframes pinShake {
-          0%, 100% { transform: translateX(0); }
-          20%, 60% { transform: translateX(-8px); }
-          40%, 80% { transform: translateX(8px); }
-        }
-        .animate-pin-shake {
-          animation: pinShake 0.4s ease-in-out;
-        }
-      `}</style>
-
       <header className="bg-slate-800 border-b border-slate-700 sticky top-0 z-30 shadow-md">
         <div className="max-w-4xl mx-auto px-4 py-3 flex flex-wrap justify-between items-center gap-3">
           <div className="flex items-center space-x-3">
@@ -819,65 +807,136 @@ export default function App() {
         </div>
       )}
 
-      {/* Modale Code PIN animée (style OTP 4 cases) */}
+      {/* Modale Cadran Rotatif OTP (style dial 0-9 avec anneau lumineux) */}
       {showPinModal && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700/80 rounded-3xl max-w-sm w-full p-7 shadow-2xl space-y-6 text-center relative overflow-hidden">
+        <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111215] border border-zinc-800 rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-5 text-center relative">
             <button 
               type="button" 
               onClick={() => setShowPinModal(false)} 
-              className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg transition"
+              className="absolute top-4 right-4 text-zinc-500 hover:text-white p-1 rounded-lg transition"
             >
               <X className="w-5 h-5" />
             </button>
 
-            <div className="space-y-2 pt-1">
-              <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center shadow-inner">
-                <Lock className="w-6 h-6 text-indigo-400" />
-              </div>
-              <h3 className="text-lg font-bold text-white tracking-wide">Accès Responsable</h3>
-              <p className="text-xs text-slate-400">Saisissez le code PIN à 4 chiffres du club</p>
+            <div className="space-y-1 pt-1">
+              <h3 className="text-lg font-bold text-white tracking-wide">OTP Verification Dial</h3>
+              <p className="text-xs text-zinc-400">Cliquez sur un chiffre ou tapez au clavier (4 chiffres)</p>
             </div>
 
-            <div className={`flex justify-center gap-3 py-3 ${pinError ? 'animate-pin-shake' : ''}`}>
-              {pinDigits.map((digit, index) => {
-                const isFilled = digit !== '';
+            {/* Indicateur des 4 chiffres saisis */}
+            <div className="flex justify-center items-center gap-2.5">
+              {[0, 1, 2, 3].map((idx) => {
+                const char = enteredCode[idx];
                 return (
-                  <input
-                    key={index}
-                    ref={(el) => (pinInputsRef.current[index] = el)}
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={1}
-                    value={digit}
-                    onChange={(e) => handlePinDigitChange(index, e.target.value)}
-                    onKeyDown={(e) => handlePinKeyDown(index, e)}
-                    onPaste={handlePinPaste}
-                    className={`w-13 h-14 sm:w-14 sm:h-15 text-center text-xl font-bold rounded-2xl bg-slate-800/90 text-white border-2 outline-none transition-all duration-300 ease-out cursor-pointer
-                      ${pinError 
-                        ? 'border-red-500 bg-red-500/10 shadow-[0_0_15px_rgba(239,68,68,0.4)] rotate-0 scale-100' 
-                        : isFilled 
-                          ? 'border-indigo-400 bg-indigo-500/15 shadow-[0_0_18px_rgba(129,140,248,0.45)] rotate-0 scale-105' 
-                          : `border-indigo-500/40 hover:border-indigo-400 focus:border-indigo-400 focus:rotate-0 focus:scale-105 focus:shadow-[0_0_18px_rgba(129,140,248,0.45)] ${idleRotations[index]}`
-                      }`}
-                  />
+                  <div
+                    key={idx}
+                    className={`w-10 h-11 rounded-xl border flex items-center justify-center text-base font-bold transition-all ${
+                      dialStatus === 'error'
+                        ? 'border-red-500 bg-red-500/15 text-red-400'
+                        : dialStatus === 'success'
+                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400'
+                          : char
+                            ? 'border-rose-500 bg-rose-500/15 text-white'
+                            : 'border-zinc-700 bg-zinc-900/80 text-zinc-500'
+                    }`}
+                  >
+                    {char || '•'}
+                  </div>
                 );
               })}
+              {enteredCode.length > 0 && dialStatus === 'idle' && (
+                <button
+                  type="button"
+                  onClick={resetDial}
+                  title="Réinitialiser"
+                  className="p-2 text-zinc-400 hover:text-white rounded-xl bg-zinc-800/80 border border-zinc-700 transition"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
-            {pinError ? (
-              <p className="text-xs font-medium text-red-400">Code incorrect, réessayez</p>
-            ) : (
-              <p className="text-[11px] text-slate-500">Déverrouillage automatique au 4ᵉ chiffre</p>
-            )}
+            {/* Cadran rotatif circulaire 0..9 */}
+            <div className="relative w-64 h-64 mx-auto flex items-center justify-center select-none">
+              {/* Anneau lumineux extérieur */}
+              <div
+                className={`absolute inset-1 rounded-full border-4 transition-all duration-300 ${
+                  dialStatus === 'error'
+                    ? 'border-red-500 shadow-[0_0_28px_rgba(239,68,68,0.75)]'
+                    : dialStatus === 'success'
+                      ? 'border-emerald-400 shadow-[0_0_28px_rgba(52,211,153,0.75)]'
+                      : 'border-rose-500/85 shadow-[0_0_24px_rgba(244,63,94,0.5)]'
+                }`}
+              />
 
-            <button 
-              type="button" 
-              onClick={() => setShowPinModal(false)} 
-              className="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 py-2.5 rounded-xl text-xs font-semibold border border-slate-700 transition"
-            >
-              Annuler
-            </button>
+              {/* Repère en haut (12h) */}
+              <div className="w-0 h-0 border-l-[7px] border-l-transparent border-r-[7px] border-r-transparent border-t-[10px] border-t-rose-500 z-20 self-start mt-1" />
+
+              {/* Disque rotatif avec graduations et chiffres 0..9 */}
+              <div
+                style={{ transform: `rotate(${dialRotationDeg}deg)` }}
+                className="absolute inset-3 rounded-full bg-[#191a1f] border border-zinc-800 transition-transform duration-300 ease-out"
+              >
+                {/* Graduations (30 petits traits autour du cadran) */}
+                {Array.from({ length: 30 }).map((_, tickIdx) => (
+                  <div
+                    key={tickIdx}
+                    style={{ transform: `rotate(${tickIdx * 12}deg)` }}
+                    className="absolute inset-0 flex justify-center pt-1.5 pointer-events-none"
+                  >
+                    <span className="w-[1.5px] h-2 bg-zinc-600/70 rounded-full" />
+                  </div>
+                ))}
+
+                {/* Chiffres 0 à 9 positionnés sur le cercle */}
+                {DIAL_NUMBERS.map((num, idx) => {
+                  const angleDeg = idx * 36;
+                  const isCurrent = dialValue === num;
+                  return (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => submitDigitToDial(num)}
+                      style={{
+                        transform: `rotate(${angleDeg}deg) translateY(-82px) rotate(${-angleDeg - dialRotationDeg}deg)`
+                      }}
+                      className={`absolute top-1/2 left-1/2 -ml-4 -mt-4 w-8 h-8 rounded-full text-xs font-bold flex items-center justify-center transition-colors cursor-pointer ${
+                        isCurrent
+                          ? 'text-rose-400 bg-rose-500/15 scale-110'
+                          : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
+                      }`}
+                    >
+                      {num}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Cercle central affichant le chiffre actif */}
+              <div
+                className={`relative z-10 w-20 h-20 rounded-full bg-[#141519] border-2 flex flex-col items-center justify-center shadow-inner transition-colors ${
+                  dialStatus === 'error'
+                    ? 'border-red-500 text-red-400'
+                    : dialStatus === 'success'
+                      ? 'border-emerald-400 text-emerald-400'
+                      : 'border-rose-500/60 text-rose-400'
+                }`}
+              >
+                <span className="text-3xl font-extrabold leading-none">{dialValue}</span>
+                <span className="text-[9px] uppercase tracking-wider text-zinc-500 mt-1">PIN</span>
+              </div>
+            </div>
+
+            {dialStatus === 'error' ? (
+              <p className="text-xs font-semibold text-red-400">Code incorrect (401) — Réessayez</p>
+            ) : dialStatus === 'success' ? (
+              <p className="text-xs font-semibold text-emerald-400">Accès administrateur déverrouillé</p>
+            ) : (
+              <p className="text-[11px] text-zinc-500">
+                {enteredCode.length}/4 chiffres saisis • Retour arrière : Backspace
+              </p>
+            )}
           </div>
         </div>
       )}
