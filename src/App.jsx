@@ -93,8 +93,10 @@ export default function App() {
     const unsubscribeEvents = onSnapshot(collection(db, "events"), (snapshot) => {
       const eventsData = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
       if (eventsData.length === 0) {
+        const now = Date.now();
         const defaultEvent = {
           id: 'cps-axone-2026',
+          createdAt: now,
           title: 'CPS - Axone de Montbéliard',
           date: '2026-11-16',
           time: '18:30 - 20:30',
@@ -159,7 +161,6 @@ export default function App() {
     });
   }, [adminPin, dialStatus, pendingAction, resetDial]);
 
-  // Écoute clavier inspirée du script otp.js quand la modale est ouverte
   useEffect(() => {
     if (!showPinModal) return;
 
@@ -278,8 +279,9 @@ export default function App() {
   const handleCreateEvent = async (e) => {
     e.preventDefault();
     if (!newEvent.title || !newEvent.date) return;
-    const newId = Date.now().toString();
-    const eventData = { id: newId, ...newEvent, attendees: [] };
+    const now = Date.now();
+    const newId = now.toString();
+    const eventData = { id: newId, createdAt: now, ...newEvent, attendees: [] };
     await setDoc(doc(db, "events", newId), eventData);
     setNewEvent({ title: '', date: '', time: '', location: '', description: '' });
     setActiveTab('events');
@@ -400,8 +402,10 @@ export default function App() {
     setTimeout(() => setCopiedWhatsApp(false), 2500);
   };
 
-  // Rotation du cadran de sorte que le chiffre sélectionné soit en haut (12h)
   const dialRotationDeg = -dialValue * 36;
+  const sortedEvents = [...events].sort(
+    (a, b) => (b.createdAt || Number(b.id) || 0) - (a.createdAt || Number(a.id) || 0)
+  );
 
   return (
     <div translate="no" className="notranslate min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans">
@@ -435,7 +439,7 @@ export default function App() {
               <p className="text-xs text-slate-400">Synchronisé en direct avec Firebase</p>
             </div>
 
-            {events.map(event => {
+            {sortedEvents.map(event => {
               const presents = (event.attendees || []).filter(a => a.status === 'present');
               const absents = (event.attendees || []).filter(a => a.status === 'absent');
               const needed = presents.filter(a => a.transport === 'needed');
@@ -807,7 +811,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Modale Cadran Rotatif OTP (style dial 0-9 avec anneau lumineux) */}
+      {/* Modale Cadran Rotatif OTP */}
       {showPinModal && (
         <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
           <div className="bg-[#111215] border border-zinc-800 rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-5 text-center relative">
@@ -824,7 +828,6 @@ export default function App() {
               <p className="text-xs text-zinc-400">Cliquez sur un chiffre ou tapez au clavier (4 chiffres)</p>
             </div>
 
-            {/* Indicateur des 4 chiffres saisis */}
             <div className="flex justify-center items-center gap-2.5">
               {[0, 1, 2, 3].map((idx) => {
                 const char = enteredCode[idx];
@@ -857,9 +860,7 @@ export default function App() {
               )}
             </div>
 
-            {/* Cadran rotatif circulaire 0..9 */}
             <div className="relative w-64 h-64 mx-auto flex items-center justify-center select-none">
-              {/* Anneau lumineux extérieur */}
               <div
                 className={`absolute inset-1 rounded-full border-4 transition-all duration-300 ${
                   dialStatus === 'error'
@@ -870,15 +871,12 @@ export default function App() {
                 }`}
               />
 
-              {/* Repère en haut (12h) */}
               <div className="w-0 h-0 border-l-[7px] border-l-transparent border-r-[7px] border-r-transparent border-t-[10px] border-t-rose-500 z-20 self-start mt-1" />
 
-              {/* Disque rotatif avec graduations et chiffres 0..9 */}
               <div
                 style={{ transform: `rotate(${dialRotationDeg}deg)` }}
                 className="absolute inset-3 rounded-full bg-[#191a1f] border border-zinc-800 transition-transform duration-300 ease-out"
               >
-                {/* Graduations (30 petits traits autour du cadran) */}
                 {Array.from({ length: 30 }).map((_, tickIdx) => (
                   <div
                     key={tickIdx}
@@ -889,7 +887,6 @@ export default function App() {
                   </div>
                 ))}
 
-                {/* Chiffres 0 à 9 positionnés sur le cercle */}
                 {DIAL_NUMBERS.map((num, idx) => {
                   const angleDeg = idx * 36;
                   const isCurrent = dialValue === num;
@@ -913,7 +910,6 @@ export default function App() {
                 })}
               </div>
 
-              {/* Cercle central affichant le chiffre actif */}
               <div
                 className={`relative z-10 w-20 h-20 rounded-full bg-[#141519] border-2 flex flex-col items-center justify-center shadow-inner transition-colors ${
                   dialStatus === 'error'
@@ -929,7 +925,7 @@ export default function App() {
             </div>
 
             {dialStatus === 'error' ? (
-              <p className="text-xs font-semibold text-red-400">Code incorrect (401) — Réessayez</p>
+              <p className="text-xs font-semibold text-red-400">Code incorrect — Réessayez</p>
             ) : dialStatus === 'success' ? (
               <p className="text-xs font-semibold text-emerald-400">Accès administrateur déverrouillé</p>
             ) : (
