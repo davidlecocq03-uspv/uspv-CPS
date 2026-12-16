@@ -402,10 +402,19 @@ export default function App() {
     setTimeout(() => setCopiedWhatsApp(false), 2500);
   };
 
+  const getEventTimestamp = (ev) => {
+    if (!ev?.date) return 0;
+    const parsed = Date.parse(ev.date);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  };
+
+  const sortedEvents = [...events].sort((a, b) => {
+    const diff = getEventTimestamp(b) - getEventTimestamp(a);
+    if (diff !== 0) return diff;
+    return (b.createdAt || Number(b.id) || 0) - (a.createdAt || Number(a.id) || 0);
+  });
+
   const dialRotationDeg = -dialValue * 36;
-  const sortedEvents = [...events].sort(
-    (a, b) => (b.createdAt || Number(b.id) || 0) - (a.createdAt || Number(a.id) || 0)
-  );
 
   return (
     <div translate="no" className="notranslate min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans">
