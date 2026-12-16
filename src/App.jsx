@@ -52,7 +52,6 @@ export default function App() {
   const [showPinModal, setShowPinModal] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
 
-  // États du cadran rotatif OTP
   const [dialValue, setDialValue] = useState(0);
   const [enteredCode, setEnteredCode] = useState('');
   const [dialStatus, setDialStatus] = useState('idle');
@@ -74,7 +73,6 @@ export default function App() {
   const [newMemberBelt, setNewMemberBelt] = useState('Blanche');
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
 
-  // États pour la modification d'un membre dans l'effectif
   const [editingMemberId, setEditingMemberId] = useState(null);
   const [editMemberName, setEditMemberName] = useState('');
   const [editMemberBelt, setEditMemberBelt] = useState('Blanche');
@@ -204,10 +202,10 @@ export default function App() {
       setEditingAttendeeId(attendeeToEdit.id);
       setSelectedJudokaForReg(attendeeToEdit.name);
       setCustomJudokaName(attendeeToEdit.name);
-      setRegStatus(attendeeToEdit.status);
+      setRegStatus(attendeeToEdit.status || 'present');
       setRegTransport(offers ? 'autonomous' : (attendeeToEdit.transport === 'needed' ? 'needed' : 'autonomous'));
       setRegOffersSeats(offers);
-      setRegSeats(attendeeToEdit.seats || 3);
+      setRegSeats(Number(attendeeToEdit.seats) > 0 ? Number(attendeeToEdit.seats) : 3);
       setRegComment(attendeeToEdit.comment || '');
     } else {
       setEditingAttendeeId(null);
@@ -222,18 +220,21 @@ export default function App() {
   };
 
   const handleSelectAutonomousOnly = () => {
+    setRegStatus('present');
     setRegTransport('autonomous');
     setRegOffersSeats(false);
     setRegSeats(0);
   };
 
   const handleSelectProposePlace = () => {
+    setRegStatus('present');
     setRegTransport('autonomous');
     setRegOffersSeats(true);
     setRegSeats((prev) => (Number(prev) > 0 ? Number(prev) : 3));
   };
 
   const handleSelectTransportNeeded = () => {
+    setRegStatus('present');
     setRegTransport('needed');
     setRegOffersSeats(false);
     setRegSeats(0);
@@ -242,7 +243,7 @@ export default function App() {
   const handleSaveRegistration = async (e) => {
     e.preventDefault();
     const exactName = (selectedJudokaForReg === 'AUTRE' ? customJudokaName : selectedJudokaForReg).trim();
-    if (!exactName) return;
+    if (!exactName || !selectedEventForModal) return;
 
     const isPresent = regStatus === 'present';
     const finalTransport = isPresent ? (regOffersSeats ? 'autonomous' : regTransport) : null;
@@ -251,7 +252,7 @@ export default function App() {
 
     const eventRef = doc(db, "events", selectedEventForModal.id);
     let newAttendees = [...(selectedEventForModal.attendees || [])];
-    
+
     const attendeeData = {
       id: editingAttendeeId || Date.now().toString(),
       name: exactName,
@@ -262,17 +263,23 @@ export default function App() {
       comment: regComment
     };
 
-    const existingIndex = newAttendees.findIndex(a => a.name.toLowerCase() === exactName.toLowerCase() && a.id !== editingAttendeeId);
+    const existingIndex = newAttendees.findIndex(
+      a => a.name.toLowerCase() === exactName.toLowerCase() && a.id !== editingAttendeeId
+    );
     if (existingIndex >= 0) {
       newAttendees[existingIndex] = attendeeData;
     } else if (editingAttendeeId) {
-      newAttendees = newAttendees.map(a => a.id === editingAttendeeId ? attendeeData : a);
+      newAttendees = newAttendees.map(a => (a.id === editingAttendeeId ? attendeeData : a));
     } else {
       newAttendees.push(attendeeData);
     }
 
-    await updateDoc(eventRef, { attendees: newAttendees });
-    setSelectedEventForModal(null);
+    try {
+      await updateDoc(eventRef, { attendees: newAttendees });
+      setSelectedEventForModal(null);
+    } catch (err) {
+      alert("Erreur lors de l'enregistrement : " + err.message);
+    }
   };
 
   const handleQuickStatusToggle = async (eventId, memberName, status, transport = 'autonomous', offersSeats = false, defaultSeats = 3) => {
@@ -290,28 +297,28 @@ export default function App() {
       ? (idx >= 0 && Number(newAttendees[idx].seats) > 0 ? Number(newAttendees[idx].seats) : defaultSeats)
       : 0;
 
+    const updatedItem = {
+      ...(idx >= 0 ? newAttendees[idx] : { id: Date.now().toString(), comment: '' }),
+      name: memberName,
+      status,
+      transport: finalTransport,
+      offersSeats: finalOffersSeats,
+      seats: seatsToSave
+    };
+
     if (idx >= 0) {
-      newAttendees[idx] = { 
-        ...newAttendees[idx], 
-        name: memberName,
-        status, 
-        transport: finalTransport,
-        offersSeats: finalOffersSeats,
-        seats: seatsToSave
-      };
+      newAttendees[idx] = updatedItem;
     } else {
-      newAttendees.push({ 
-        id: Date.now().toString(), 
-        name: memberName, 
-        status, 
-        transport: finalTransport,
-        offersSeats: finalOffersSeats,
-        seats: seatsToSave,
-        comment: '' 
-      });
+      newAttendees.push(updatedItem);
     }
 
-    await updateDoc(eventRef, { attendees: newAttendees });
+    setEvents(prev => prev.map(ev => (ev.id === eventId ? { ...ev, attendees: newAttendees } : ev)));
+
+    try {
+      await updateDoc(eventRef, { attendees: newAttendees });
+    } catch (err) {
+      alert("Erreur lors de la mise à jour : " + err.message);
+    }
   };
 
   const handleCreateEvent = async (e) => {
@@ -573,10 +580,30 @@ export default function App() {
                               <span className="text-[10px] bg-slate-700 px-1.5 py-0.5 rounded text-slate-300">{member.belt}</span>
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'autonomous', false, 0)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${isAutonomous && !offersSeats ? 'bg-emerald-600 text-white' : isAutonomous ? 'bg-emerald-600/80 text-white' : 'bg-slate-700 text-slate-300'}`}>Autonome</button>
-                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'autonomous', true, 3)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${offersSeats ? 'bg-sky-600 text-white' : 'bg-slate-700 text-slate-300'}`}>🚙 Propose place</button>
-                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'needed', false, 0)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'present' && existingReg?.transport === 'needed' ? 'bg-amber-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Demande transport</button>
-                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'absent', null, false, 0)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'absent' ? 'bg-red-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Absent</button>
+                              <button
+                                onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'autonomous', false, 0)}
+                                className={`text-xs px-2.5 py-1 rounded-md font-medium ${isAutonomous ? 'bg-emerald-600 text-white ring-1 ring-emerald-300' : 'bg-slate-700 text-slate-300'}`}
+                              >
+                                Autonome
+                              </button>
+                              <button
+                                onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'autonomous', true, 3)}
+                                className={`text-xs px-2.5 py-1 rounded-md font-medium ${offersSeats ? 'bg-sky-600 text-white ring-1 ring-sky-300' : 'bg-slate-700 text-slate-300'}`}
+                              >
+                                🚙 Propose place
+                              </button>
+                              <button
+                                onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'needed', false, 0)}
+                                className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'present' && existingReg?.transport === 'needed' ? 'bg-amber-600 text-white' : 'bg-slate-700 text-slate-300'}`}
+                              >
+                                Demande transport
+                              </button>
+                              <button
+                                onClick={() => handleQuickStatusToggle(event.id, member.name, 'absent', null, false, 0)}
+                                className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'absent' ? 'bg-red-600 text-white' : 'bg-slate-700 text-slate-300'}`}
+                              >
+                                Absent
+                              </button>
                             </div>
                           </div>
                         );
@@ -743,7 +770,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Modale de modification d'un événement (Admin) */}
       {editingEvent && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-slate-800 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
@@ -839,16 +865,16 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleSelectAutonomousOnly}
-                    className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'autonomous' ? 'bg-emerald-600/20 border-emerald-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
+                    className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'autonomous' ? 'bg-emerald-600/20 border-emerald-500 text-white ring-1 ring-emerald-400' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
                   >
                     🟢 Déplacement autonome (va directement sur place)
                   </button>
                   <button
                     type="button"
                     onClick={handleSelectProposePlace}
-                    className={`p-3 rounded-xl text-left text-xs font-medium border ${regOffersSeats ? 'bg-sky-600/20 border-sky-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
+                    className={`p-3 rounded-xl text-left text-xs font-medium border ${regOffersSeats ? 'bg-sky-600/20 border-sky-500 text-white ring-1 ring-sky-400' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
                   >
-                    🚙 Propose place (active automatiquement le mode Autonome)
+                    🚙 Propose place (sélectionne automatiquement Autonome)
                   </button>
                   {regOffersSeats && (
                     <div className="flex items-center justify-between bg-slate-900 border border-sky-500/40 rounded-xl px-3 py-2">
@@ -867,7 +893,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleSelectTransportNeeded}
-                    className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'needed' ? 'bg-amber-600/20 border-amber-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
+                    className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'needed' ? 'bg-amber-600/20 border-amber-500 text-white ring-1 ring-amber-400' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
                   >
                     🚗 Demande de transport (cherche une place)
                   </button>
@@ -883,7 +909,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Modale Cadran Rotatif OTP */}
       {showPinModal && (
         <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
           <div className="bg-[#111215] border border-zinc-800 rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-5 text-center relative">
