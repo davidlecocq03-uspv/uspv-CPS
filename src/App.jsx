@@ -37,6 +37,11 @@ const BELT_OPTIONS = [
 
 const DIAL_NUMBERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
+const hasOfferedSeats = (attendee) => {
+  if (!attendee || attendee.status !== 'present') return false;
+  return Boolean(attendee.offersSeats) || attendee.transport === 'driver' || (Number(attendee.seats) > 0);
+};
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('events');
   const [events, setEvents] = useState([]);
@@ -50,13 +55,14 @@ export default function App() {
   // États du cadran rotatif OTP
   const [dialValue, setDialValue] = useState(0);
   const [enteredCode, setEnteredCode] = useState('');
-  const [dialStatus, setDialStatus] = useState('idle'); // 'idle' | 'error' | 'success'
+  const [dialStatus, setDialStatus] = useState('idle');
 
   const [selectedEventForModal, setSelectedEventForModal] = useState(null);
   const [selectedJudokaForReg, setSelectedJudokaForReg] = useState('');
   const [customJudokaName, setCustomJudokaName] = useState('');
   const [regStatus, setRegStatus] = useState('present');
   const [regTransport, setRegTransport] = useState('autonomous');
+  const [regOffersSeats, setRegOffersSeats] = useState(false);
   const [regSeats, setRegSeats] = useState(3);
   const [regComment, setRegComment] = useState('');
   const [editingAttendeeId, setEditingAttendeeId] = useState(null);
@@ -194,11 +200,13 @@ export default function App() {
   const handleOpenRegisterModal = (event, attendeeToEdit = null) => {
     setSelectedEventForModal(event);
     if (attendeeToEdit) {
+      const offers = hasOfferedSeats(attendeeToEdit);
       setEditingAttendeeId(attendeeToEdit.id);
       setSelectedJudokaForReg(attendeeToEdit.name);
       setCustomJudokaName(attendeeToEdit.name);
       setRegStatus(attendeeToEdit.status);
-      setRegTransport(attendeeToEdit.transport || 'autonomous');
+      setRegTransport(offers ? 'autonomous' : (attendeeToEdit.transport === 'needed' ? 'needed' : 'autonomous'));
+      setRegOffersSeats(offers);
       setRegSeats(attendeeToEdit.seats || 3);
       setRegComment(attendeeToEdit.comment || '');
     } else {
@@ -207,15 +215,39 @@ export default function App() {
       setCustomJudokaName('');
       setRegStatus('present');
       setRegTransport('autonomous');
+      setRegOffersSeats(false);
       setRegSeats(3);
       setRegComment('');
     }
+  };
+
+  const handleSelectAutonomousOnly = () => {
+    setRegTransport('autonomous');
+    setRegOffersSeats(false);
+    setRegSeats(0);
+  };
+
+  const handleSelectProposePlace = () => {
+    setRegTransport('autonomous');
+    setRegOffersSeats(true);
+    setRegSeats((prev) => (Number(prev) > 0 ? Number(prev) : 3));
+  };
+
+  const handleSelectTransportNeeded = () => {
+    setRegTransport('needed');
+    setRegOffersSeats(false);
+    setRegSeats(0);
   };
 
   const handleSaveRegistration = async (e) => {
     e.preventDefault();
     const exactName = (selectedJudokaForReg === 'AUTRE' ? customJudokaName : selectedJudokaForReg).trim();
     if (!exactName) return;
+
+    const isPresent = regStatus === 'present';
+    const finalTransport = isPresent ? (regOffersSeats ? 'autonomous' : regTransport) : null;
+    const finalOffersSeats = isPresent && finalTransport === 'autonomous' ? Boolean(regOffersSeats) : false;
+    const finalSeats = finalOffersSeats ? Math.max(1, Number(regSeats) || 1) : 0;
 
     const eventRef = doc(db, "events", selectedEventForModal.id);
     let newAttendees = [...(selectedEventForModal.attendees || [])];
@@ -224,8 +256,9 @@ export default function App() {
       id: editingAttendeeId || Date.now().toString(),
       name: exactName,
       status: regStatus,
-      transport: regStatus === 'present' ? regTransport : null,
-      seats: regStatus === 'present' && regTransport === 'driver' ? Number(regSeats) : 0,
+      transport: finalTransport,
+      offersSeats: finalOffersSeats,
+      seats: finalSeats,
       comment: regComment
     };
 
@@ -242,7 +275,7 @@ export default function App() {
     setSelectedEventForModal(null);
   };
 
-  const handleQuickStatusToggle = async (eventId, memberName, status, transport = 'autonomous', defaultSeats = 3) => {
+  const handleQuickStatusToggle = async (eventId, memberName, status, transport = 'autonomous', offersSeats = false, defaultSeats = 3) => {
     const targetEvent = events.find(ev => ev.id === eventId);
     if (!targetEvent) return;
 
@@ -250,8 +283,11 @@ export default function App() {
     let newAttendees = [...(targetEvent.attendees || [])];
     const idx = newAttendees.findIndex(a => a.name.toLowerCase() === memberName.toLowerCase());
 
-    const seatsToSave = status === 'present' && transport === 'driver' 
-      ? (idx >= 0 && newAttendees[idx].seats ? newAttendees[idx].seats : defaultSeats) 
+    const isPresent = status === 'present';
+    const finalTransport = isPresent ? (offersSeats ? 'autonomous' : transport) : null;
+    const finalOffersSeats = isPresent && finalTransport === 'autonomous' ? Boolean(offersSeats) : false;
+    const seatsToSave = finalOffersSeats
+      ? (idx >= 0 && Number(newAttendees[idx].seats) > 0 ? Number(newAttendees[idx].seats) : defaultSeats)
       : 0;
 
     if (idx >= 0) {
@@ -259,7 +295,8 @@ export default function App() {
         ...newAttendees[idx], 
         name: memberName,
         status, 
-        transport: status === 'present' ? transport : null,
+        transport: finalTransport,
+        offersSeats: finalOffersSeats,
         seats: seatsToSave
       };
     } else {
@@ -267,7 +304,8 @@ export default function App() {
         id: Date.now().toString(), 
         name: memberName, 
         status, 
-        transport: status === 'present' ? transport : null, 
+        transport: finalTransport,
+        offersSeats: finalOffersSeats,
         seats: seatsToSave,
         comment: '' 
       });
@@ -375,7 +413,7 @@ export default function App() {
     const presents = (event.attendees || []).filter(a => a.status === 'present');
     const absents = (event.attendees || []).filter(a => a.status === 'absent');
     const needed = presents.filter(a => a.transport === 'needed');
-    const drivers = presents.filter(a => a.transport === 'driver');
+    const drivers = presents.filter(a => hasOfferedSeats(a));
     const totalSeats = drivers.reduce((acc, d) => acc + (Number(d.seats) || 0), 0);
 
     let text = `🥋 *USPV JUDO - ${event.title}*\n`;
@@ -384,8 +422,12 @@ export default function App() {
     text += `✅ *Présents (${presents.length}) :*\n`;
     presents.forEach(p => {
       let trans = '🟢 (Autonome)';
-      if (p.transport === 'needed') trans = '🚗 (Demande transport)';
-      if (p.transport === 'driver') trans = `🚙 (Propose ${p.seats || 1} place${(p.seats || 1) > 1 ? 's' : ''})`;
+      if (p.transport === 'needed') {
+        trans = '🚗 (Demande transport)';
+      } else if (hasOfferedSeats(p)) {
+        const nb = Number(p.seats) || 1;
+        trans = `🟢🚙 (Autonome + Propose ${nb} place${nb > 1 ? 's' : ''})`;
+      }
       text += `- ${p.name} ${trans} ${p.comment ? '(' + p.comment + ')' : ''}\n`;
     });
     text += `\n❌ *Absents (${absents.length}) :*\n`;
@@ -452,7 +494,7 @@ export default function App() {
               const presents = (event.attendees || []).filter(a => a.status === 'present');
               const absents = (event.attendees || []).filter(a => a.status === 'absent');
               const needed = presents.filter(a => a.transport === 'needed');
-              const drivers = presents.filter(a => a.transport === 'driver');
+              const drivers = presents.filter(a => hasOfferedSeats(a));
               const totalOfferedSeats = drivers.reduce((sum, d) => sum + (Number(d.seats) || 0), 0);
 
               return (
@@ -521,7 +563,8 @@ export default function App() {
                       {roster.map(member => {
                         const existingReg = (event.attendees || []).find(a => a.name.toLowerCase() === member.name.toLowerCase());
                         const currentStatus = existingReg ? existingReg.status : 'pending';
-                        const currentTransport = existingReg ? existingReg.transport : 'autonomous';
+                        const isAutonomous = currentStatus === 'present' && existingReg?.transport !== 'needed';
+                        const offersSeats = hasOfferedSeats(existingReg);
 
                         return (
                           <div key={member.id} className="flex flex-col sm:flex-row sm:items-center justify-between bg-slate-800/80 px-3 py-2 rounded-lg border border-slate-700 gap-2">
@@ -530,10 +573,10 @@ export default function App() {
                               <span className="text-[10px] bg-slate-700 px-1.5 py-0.5 rounded text-slate-300">{member.belt}</span>
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'autonomous')} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'present' && currentTransport === 'autonomous' ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Autonome</button>
-                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'driver', 3)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'present' && currentTransport === 'driver' ? 'bg-sky-600 text-white' : 'bg-slate-700 text-slate-300'}`}>🚙 Propose places</button>
-                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'needed')} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'present' && currentTransport === 'needed' ? 'bg-amber-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Demande transport</button>
-                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'absent')} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'absent' ? 'bg-red-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Absent</button>
+                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'autonomous', false, 0)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${isAutonomous && !offersSeats ? 'bg-emerald-600 text-white' : isAutonomous ? 'bg-emerald-600/80 text-white' : 'bg-slate-700 text-slate-300'}`}>Autonome</button>
+                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'autonomous', true, 3)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${offersSeats ? 'bg-sky-600 text-white' : 'bg-slate-700 text-slate-300'}`}>🚙 Propose place</button>
+                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'present', 'needed', false, 0)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'present' && existingReg?.transport === 'needed' ? 'bg-amber-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Demande transport</button>
+                              <button onClick={() => handleQuickStatusToggle(event.id, member.name, 'absent', null, false, 0)} className={`text-xs px-2.5 py-1 rounded-md font-medium ${currentStatus === 'absent' ? 'bg-red-600 text-white' : 'bg-slate-700 text-slate-300'}`}>Absent</button>
                             </div>
                           </div>
                         );
@@ -545,6 +588,7 @@ export default function App() {
                     <h4 className="text-xs font-bold uppercase text-slate-400">Réponses enregistrées ({(event.attendees || []).length})</h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {(event.attendees || []).map(attendee => {
+                        const offersSeats = hasOfferedSeats(attendee);
                         let badgeStyle = 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
                         let badgeText = '🟢 Déplacement autonome';
 
@@ -554,9 +598,10 @@ export default function App() {
                         } else if (attendee.transport === 'needed') {
                           badgeStyle = 'bg-amber-500/20 text-amber-300 border border-amber-500/30';
                           badgeText = '🚗 Demande transport';
-                        } else if (attendee.transport === 'driver') {
+                        } else if (offersSeats) {
+                          const nb = attendee.seats || 1;
                           badgeStyle = 'bg-sky-500/20 text-sky-300 border border-sky-500/30';
-                          badgeText = `🚙 Propose ${attendee.seats || 1} place${(attendee.seats || 1) > 1 ? 's' : ''}`;
+                          badgeText = `🟢 Autonome • 🚙 Propose ${nb} place${nb > 1 ? 's' : ''}`;
                         }
 
                         return (
@@ -791,9 +836,21 @@ export default function App() {
               </div>
               {regStatus === 'present' && (
                 <div className="grid grid-cols-1 gap-2">
-                  <button type="button" onClick={() => setRegTransport('autonomous')} className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'autonomous' ? 'bg-emerald-600/20 border-emerald-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>🟢 Déplacement autonome (va directement sur place)</button>
-                  <button type="button" onClick={() => setRegTransport('driver')} className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'driver' ? 'bg-sky-600/20 border-sky-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>🚙 Propose du covoiturage (a des places libres)</button>
-                  {regTransport === 'driver' && (
+                  <button
+                    type="button"
+                    onClick={handleSelectAutonomousOnly}
+                    className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'autonomous' ? 'bg-emerald-600/20 border-emerald-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
+                  >
+                    🟢 Déplacement autonome (va directement sur place)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSelectProposePlace}
+                    className={`p-3 rounded-xl text-left text-xs font-medium border ${regOffersSeats ? 'bg-sky-600/20 border-sky-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
+                  >
+                    🚙 Propose place (active automatiquement le mode Autonome)
+                  </button>
+                  {regOffersSeats && (
                     <div className="flex items-center justify-between bg-slate-900 border border-sky-500/40 rounded-xl px-3 py-2">
                       <span className="text-xs text-sky-300 font-medium flex items-center gap-1.5"><Car className="w-4 h-4" /> Nombre de places passagers disponibles :</span>
                       <select
@@ -807,7 +864,13 @@ export default function App() {
                       </select>
                     </div>
                   )}
-                  <button type="button" onClick={() => setRegTransport('needed')} className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'needed' ? 'bg-amber-600/20 border-amber-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>🚗 Demande de transport (cherche une place)</button>
+                  <button
+                    type="button"
+                    onClick={handleSelectTransportNeeded}
+                    className={`p-3 rounded-xl text-left text-xs font-medium border ${regTransport === 'needed' ? 'bg-amber-600/20 border-amber-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
+                  >
+                    🚗 Demande de transport (cherche une place)
+                  </button>
                 </div>
               )}
               <input type="text" placeholder="Commentaire (ex: Départ parking dojo à 17h45)" value={regComment} onChange={(e) => setRegComment(e.target.value)} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-red-500" />
